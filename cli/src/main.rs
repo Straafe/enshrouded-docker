@@ -15,6 +15,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::exit;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
@@ -188,9 +189,13 @@ async fn main() {
         Commands::Install { path } => {
             info!("Installing Enshrouded server to: {:?}", path);
             debug!("Acquiring lock for installation...");
-            let inst = instance.lock().await;
-            if let Err(e) = utils::retry::steamcmd("Install", || inst.install()) {
+            let mut inst = instance.lock().await;
+            inst.config.working_dir.clone_from(&path);
+            if let Err(e) =
+                utils::steamcmd::with_manifest_recovery(&inst, "Install", || inst.install())
+            {
                 error!("Installation failed: {}", e);
+                exit(1);
             } else {
                 debug!("Installation successful.");
                 setup_configuration(&path);
@@ -285,27 +290,38 @@ async fn main() {
                 None => debug!("Health endpoints disabled (HTTP_PORT=0)"),
             }
 
+            // An unsuccessful recovery can leave SteamCMD without an app manifest.
+            // Keep retrying at the next update window even if the version check fails.
+            let update_pending = Arc::new(AtomicBool::new(false));
             if update_job || is_env_var_truthy("AUTO_UPDATE") {
                 debug!("Auto-update job condition met.");
                 let update_schedule = fetch_var("AUTO_UPDATE_SCHEDULE", "0 3 * * *");
                 debug!("Auto-update schedule: {}", update_schedule);
                 let instance_clone = Arc::clone(&instance);
+                let update_pending = Arc::clone(&update_pending);
                 register_job("auto-update", &update_schedule, move || {
                     debug!("Auto-update job triggered.");
                     let instance_clone_inner = Arc::clone(&instance_clone);
+                    let update_pending = Arc::clone(&update_pending);
                     tokio::spawn(async move {
                         let inst = instance_clone_inner.lock().await;
-                        if inst.update_available() {
+                        if update_pending.load(Ordering::Relaxed) || inst.update_available() {
                             warn!("Update available! Stopping server...");
                             if let Err(e) = utils::shutdown::stop_server() {
                                 error!("Failed to stop server: {}", e);
                                 return;
                             }
                             info!("Updating server...");
-                            if let Err(e) = utils::retry::steamcmd("Update", || inst.update()) {
+                            update_pending.store(true, Ordering::Relaxed);
+                            if let Err(e) =
+                                utils::steamcmd::with_manifest_recovery(&inst, "Update", || {
+                                    inst.update()
+                                })
+                            {
                                 error!("Update failed: {}", e);
                                 return;
                             }
+                            update_pending.store(false, Ordering::Relaxed);
                             info!("Restarting server...");
                             if let Err(e) = start_server_via_runtime(&inst.config) {
                                 error!("Failed to start server: {}", e);
@@ -327,8 +343,13 @@ async fn main() {
                 register_job("scheduled-restart", &restart_schedule, move || {
                     debug!("Scheduled restart job triggered.");
                     let instance_clone_inner = Arc::clone(&instance_clone);
+                    let update_pending = Arc::clone(&update_pending);
                     tokio::spawn(async move {
                         let inst = instance_clone_inner.lock().await;
+                        if update_pending.load(Ordering::Relaxed) {
+                            warn!("Skipping scheduled restart until the pending update succeeds.");
+                            return;
+                        }
                         warn!("Restarting server...");
                         if let Err(e) = utils::shutdown::stop_server() {
                             error!("Failed to stop server: {}", e);
@@ -407,8 +428,11 @@ async fn main() {
                 info!("Checking for updates without enforcing check flag...");
                 if inst.update_available() {
                     warn!("Update available! Updating...");
-                    if let Err(e) = utils::retry::steamcmd("Update", || inst.update()) {
+                    if let Err(e) =
+                        utils::steamcmd::with_manifest_recovery(&inst, "Update", || inst.update())
+                    {
                         error!("Update failed: {}", e);
+                        exit(1);
                     } else {
                         debug!("Update applied successfully.");
                     }

@@ -55,7 +55,7 @@ enshrouded setup
 # ───────────────────────────────────────────────────────────
 if [ "${UPDATE_ON_START:-"false"}" = "true" ] || [ ! -f "/home/steam/enshrouded/enshrouded_server.exe" ]; then
   echo "⬇️ Installing/Updating Enshrouded server..."
-  enshrouded install || exit $?
+  enshrouded install
 fi
 
 # ───────────────────────────────────────────────────────────

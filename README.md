@@ -20,6 +20,7 @@ Welcome to the ultimate Enshrouded Server toolkit! This guide details how to dep
   - [Game Settings](#game-settings)
   - [User Group Overrides](#user-group-overrides)
 - [Docker Compose Setup](#docker-compose-setup)
+- [Game Updates](#game-updates)
 - [Health Checks, Liveness & Readiness](#health-checks-liveness--readiness)
 - [Updating Server Settings](#updating-server-settings)
 - [Editing `enshrouded_server.json` by Hand](#editing-enshrouded_serverjson-by-hand)
@@ -302,6 +303,27 @@ services:
     volumes:
       - ./data:/home/steam/enshrouded
 ```
+
+---
+
+## Game Updates
+
+`UPDATE_ON_START` updates the server each time the container starts.
+`AUTO_UPDATE` checks on `AUTO_UPDATE_SCHEDULE` instead: it asks Steam for the
+latest build, and only when that differs from the installed one does it stop
+the server, update it and start it again.
+
+Steam sometimes refuses SteamCMD the manifest of the build that is already
+installed, which fails the update with `Failed to get manifest request code,
+'Access Denied'` in SteamCMD's `content_log.txt`. When that happens the
+container moves `steamapps/appmanifest_2278520.acf` aside and installs again,
+which makes SteamCMD check the files already on disk and download only what
+changed. The five most recent manifests moved this way are kept in
+`steamapps/appmanifest-backup-*`.
+
+If a scheduled update gets as far as that reinstall and it fails too, the
+server stays stopped, scheduled restarts included, until an update succeeds at
+a later `AUTO_UPDATE_SCHEDULE` window.
 
 ---
 

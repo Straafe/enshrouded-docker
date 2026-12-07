@@ -79,16 +79,19 @@ printf '"AppState"\n{\n\t"StateFlags"\t\t"%s"\n}\n' "$RECOVERY_FLAGS" > "$MANIFE
     }
 }
 
+/// The CLI reports a failed install in its log, not its exit status, so the
+/// container still starts whatever server is already installed.
+fn log(output: &Output) -> String {
+    assert!(output.status.success());
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 #[test]
 fn fresh_denial_recovers_and_preserves_each_previous_manifest() {
     let install = TestInstall::new();
     for _ in 0..2 {
-        let output = install.run(DENIED, "4");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+        let log = log(&install.run(DENIED, "4"));
+        assert!(log.contains("installed successfully"), "{log}");
         assert_eq!(fs::read_to_string(&install.manifest).unwrap(), INSTALLED);
     }
     let mut backups = install.backups();
@@ -101,7 +104,9 @@ fn stale_or_unrelated_denial_leaves_manifest_in_place() {
     let install = TestInstall::new();
     fs::write(&install.log, format!("{DENIED}\n")).unwrap();
     for denial in ["".to_owned(), DENIED.replace("2278520", "22785200")] {
-        assert!(!install.run(&denial, "4").status.success());
+        let log = log(&install.run(&denial, "4"));
+        assert!(log.contains("Installation failed"), "{log}");
+        assert!(log.contains("No depot manifest denial in"), "{log}");
         assert_eq!(
             fs::read_to_string(&install.manifest).unwrap(),
             "previous manifest"
@@ -111,12 +116,34 @@ fn stale_or_unrelated_denial_leaves_manifest_in_place() {
 }
 
 #[test]
-fn incomplete_recovery_exits_unsuccessfully_even_if_steamcmd_exits_zero() {
+fn incomplete_recovery_is_reported_even_if_steamcmd_exits_zero() {
     let install = TestInstall::new();
-    let output = install.run(DENIED, "6");
-    assert!(!output.status.success());
-    assert_eq!(install.backups(), ["previous manifest"]);
+    let log = log(&install.run(DENIED, "6"));
+    assert!(log.contains("Installation failed"), "{log}");
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("did not produce a complete installation")
+        log.contains("did not produce a complete installation"),
+        "{log}"
     );
+    assert_eq!(install.backups(), ["previous manifest"]);
+}
+
+#[test]
+fn says_so_when_there_is_no_content_log_to_check() {
+    let install = TestInstall::new();
+    fs::remove_dir_all(install.log.parent().unwrap()).unwrap();
+    let log = log(&install.run("", "4"));
+    assert!(log.contains("Installation failed"), "{log}");
+    assert!(log.contains("No SteamCMD content log found"), "{log}");
+    assert!(install.backups().is_empty());
+}
+
+#[test]
+fn keeps_only_the_five_newest_backups() {
+    let install = TestInstall::new();
+    for _ in 0..7 {
+        let log = log(&install.run(DENIED, "4"));
+        assert!(log.contains("installed successfully"), "{log}");
+    }
+    // The first two manifests backed up were the original and one reinstall.
+    assert_eq!(install.backups(), [INSTALLED; 5]);
 }
